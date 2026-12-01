@@ -18,6 +18,7 @@ pub enum PlaybackCommand {
     Seek { position_ms: u64, request_id: u64 },
     SetVolume(f32),
     SetDevice(Option<String>),
+    SetRememberPlayqueue(bool),
     PlayPlaylist(i64),
 }
 

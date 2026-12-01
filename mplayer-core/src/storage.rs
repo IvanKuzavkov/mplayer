@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::bail;
 use sqlx::{
-    QueryBuilder, Row, Sqlite, SqlitePool,
+    QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool,
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
     },
@@ -15,6 +15,9 @@ use crate::{
     AlbumKey, AlbumPage, AlbumSummary, FolderPage, FolderSummary, LibraryFilter, LibraryPage,
     PAGE_SIZE, Playlist, PlaylistEntry, Result, ScanStatus, Track, TrackMetadata, TrackSegment,
 };
+
+const REMEMBER_PLAYQUEUE: &str = "remember_playqueue";
+const UPSERT_SETTING: &str = "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
 #[derive(Clone, Default)]
 pub struct QueryComposer;
@@ -488,6 +491,67 @@ impl Store {
         Ok(())
     }
 
+    pub async fn remembers_playqueue(&self) -> Result<bool> {
+        Ok(self.get_setting(REMEMBER_PLAYQUEUE).await?.as_deref() == Some("true"))
+    }
+
+    #[tracing::instrument(skip_all, err)]
+    pub async fn load_playqueue(&self) -> Result<Vec<Track>> {
+        let rows = sqlx::query(
+            "SELECT t.*, m.path FROM current_playqueue q JOIN tracks t ON t.id=q.track_id
+             JOIN media_tracks m ON m.id=t.media_id WHERE t.missing=0 ORDER BY q.position, q.id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(track_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(enabled), err)]
+    pub async fn set_remember_playqueue(&self, enabled: bool, track_ids: &[i64]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(UPSERT_SETTING)
+            .bind(REMEMBER_PLAYQUEUE)
+            .bind(if enabled { "true" } else { "false" })
+            .execute(&mut *tx)
+            .await?;
+        Self::replace_playqueue(&mut tx, if enabled { track_ids } else { &[] }).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, err)]
+    pub async fn save_playqueue(&self, track_ids: &[i64]) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let enabled: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ? AND value = 'true')",
+        )
+        .bind(REMEMBER_PLAYQUEUE)
+        .fetch_one(&mut *tx)
+        .await?;
+        if enabled {
+            Self::replace_playqueue(&mut tx, track_ids).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn replace_playqueue(conn: &mut SqliteConnection, track_ids: &[i64]) -> Result<()> {
+        sqlx::query("DELETE FROM current_playqueue")
+            .execute(&mut *conn)
+            .await?;
+        for (position, track_id) in track_ids.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO current_playqueue(track_id, position)
+                 SELECT id, ? FROM tracks WHERE id = ? AND missing = 0",
+            )
+            .bind(position as i64)
+            .bind(track_id)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(())
+    }
+
     #[tracing::instrument(skip_all, fields(key), err)]
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>> {
         Ok(
@@ -500,13 +564,11 @@ impl Store {
 
     #[tracing::instrument(skip_all, fields(key), err)]
     pub async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-        )
-        .bind(key)
-        .bind(value)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(UPSERT_SETTING)
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

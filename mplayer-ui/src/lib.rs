@@ -30,6 +30,7 @@ enum View {
     ScanFolders,
     Queue,
     Playlists,
+    Settings,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum LibraryTab {
@@ -129,8 +130,10 @@ pub struct PlayerApp {
     outbox: Outbox,
     library_outbox: Outbox,
     repaint_task: Option<tokio::task::JoinHandle<()>>,
+    shutdown_complete: Option<std::sync::mpsc::Receiver<()>>,
     view: View,
     queue_return_view: View,
+    version: Option<&'static str>,
     tab: LibraryTab,
     group: Option<LibraryFilter>,
     search: String,
@@ -201,8 +204,10 @@ impl PlayerApp {
             outbox: Outbox::default(),
             library_outbox: Outbox::default(),
             repaint_task: None,
+            shutdown_complete: None,
             view: View::Library,
             queue_return_view: View::Library,
+            version: None,
             tab: LibraryTab::Tracks,
             group: None,
             playlist_name: String::new(),
@@ -262,6 +267,14 @@ impl PlayerApp {
     }
     pub fn with_artwork_client(mut self, client: ArtworkClient) -> Self {
         self.thumbnails.client = Some(client);
+        self
+    }
+    pub fn with_version(mut self, version: &'static str) -> Self {
+        self.version = Some(version);
+        self
+    }
+    pub fn with_shutdown_completion(mut self, completion: std::sync::mpsc::Receiver<()>) -> Self {
+        self.shutdown_complete = Some(completion);
         self
     }
     fn available(&self) -> bool {
@@ -424,12 +437,7 @@ impl PlayerApp {
                     .fill(ui.visuals().extreme_bg_color)
                     .inner_margin(16),
             )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("sidebar")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.sidebar(ui));
-            });
+            .show(ui, |ui| self.sidebar(ui));
         egui::Panel::right("now_playing")
             .exact_size(318.0)
             .resizable(false)
@@ -469,6 +477,7 @@ impl PlayerApp {
                 View::ScanFolders => self.scan_folders(ui, &state),
                 View::Queue => self.queue(ui, &state),
                 View::Playlists => self.playlists(ui, &state),
+                View::Settings => self.settings(ui),
             });
         if let Some(paths) = self.folders.show(ui.ctx(), self.available())
             && self.submit(LibraryCommand::Import(paths))
@@ -488,6 +497,14 @@ impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.show(ui);
         self.folders.launch(frame, ui.ctx());
+    }
+
+    fn on_exit(&mut self) {
+        // macOS can terminate the process here without returning from run_native.
+        if let Some(completion) = self.shutdown_complete.take() {
+            self.commands.shutdown();
+            let _ = completion.recv();
+        }
     }
 }
 fn track_title(track: &Track) -> String {

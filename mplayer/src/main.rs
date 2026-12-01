@@ -10,7 +10,6 @@ use mplayer_audio::{AudioEngine, metadata_probe};
 use mplayer_core::{LibraryCommand, Result, Store};
 use mplayer_ui::eframe;
 use std::{path::PathBuf, sync::Arc};
-use tracing::Instrument;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
@@ -41,7 +40,7 @@ async fn run(
     let commands = app.commands.clone();
     let snapshots = app.subscriptions.clone();
     let artwork = app.artwork.clone();
-    let task = tokio::spawn(app.run().in_current_span());
+    let (task, shutdown_complete) = app.spawn();
     let startup_files: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if !startup_files.is_empty() {
         let _ = commands.try_send(commands.prepare(LibraryCommand::Import(startup_files)));
@@ -62,7 +61,10 @@ async fn run(
         options,
         Box::new(move |_creation| {
             Ok(Box::new(
-                mplayer_ui::PlayerApp::new(ui_commands, snapshots).with_artwork_client(artwork),
+                mplayer_ui::PlayerApp::new(ui_commands, snapshots)
+                    .with_artwork_client(artwork)
+                    .with_shutdown_completion(shutdown_complete)
+                    .with_version(concat!("v", env!("CARGO_PKG_VERSION"))),
             ))
         }),
     );

@@ -56,6 +56,7 @@ pub struct ArtworkSnapshot {
 pub struct SettingsSnapshot {
     pub volume: f32,
     pub device: Option<String>,
+    pub remember_playqueue: bool,
     pub error: Option<String>,
 }
 impl Default for SettingsSnapshot {
@@ -63,6 +64,7 @@ impl Default for SettingsSnapshot {
         Self {
             volume: 1.0,
             device: None,
+            remember_playqueue: false,
             error: None,
         }
     }
@@ -72,6 +74,8 @@ impl Default for SettingsSnapshot {
 pub struct SettingsUpdate {
     pub volume: CommandEnvelope<f32>,
     pub device: CommandEnvelope<Option<String>>,
+    pub remember_playqueue: Option<CommandEnvelope<bool>>,
+    pub playqueue: Option<CommandEnvelope<Arc<[i64]>>>,
 }
 
 #[derive(Clone)]

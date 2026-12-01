@@ -9,6 +9,48 @@ use std::{
 static DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
 
 #[tokio::test]
+async fn playqueue_round_trip_preserves_order_and_clears_when_disabled() {
+    let temp = TempDirectory::new();
+    let database = temp.0.join("library.sqlite");
+    let store = Store::open(&database).await.unwrap();
+    store
+        .seed(vec![
+            record(temp.0.join("one.flac"), TrackMetadata::default()),
+            record(temp.0.join("two.flac"), TrackMetadata::default()),
+        ])
+        .await
+        .unwrap();
+    let library = store.library("", 0).await.unwrap();
+    let first = &library.tracks[0];
+    let second = &library.tracks[1];
+    assert!(!store.remembers_playqueue().await.unwrap());
+    store
+        .set_remember_playqueue(true, &[first.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.load_playqueue().await.unwrap().as_slice(),
+        std::slice::from_ref(first)
+    );
+    store
+        .save_playqueue(&[second.id, first.id, second.id])
+        .await
+        .unwrap();
+    store.close().await;
+
+    let reopened = Store::open(&database).await.unwrap();
+    assert!(reopened.remembers_playqueue().await.unwrap());
+    assert_eq!(
+        reopened.load_playqueue().await.unwrap(),
+        [second.clone(), first.clone(), second.clone()]
+    );
+    reopened.set_remember_playqueue(false, &[]).await.unwrap();
+    assert!(!reopened.remembers_playqueue().await.unwrap());
+    assert!(reopened.load_playqueue().await.unwrap().is_empty());
+    reopened.close().await;
+}
+
+#[tokio::test]
 async fn album_year_migration_preserves_catalog_and_refreshes_old_cached_metadata() {
     let temp = TempDirectory::new();
     let database = temp.0.join("library.sqlite");

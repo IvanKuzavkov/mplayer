@@ -1,11 +1,11 @@
 use mplayer_core::*;
 use std::{
-    sync::{Arc, mpsc::SyncSender},
+    sync::{Arc, mpsc::Receiver, mpsc::SyncSender, mpsc::channel},
     time::Duration,
 };
 use tokio::{
     sync::{mpsc, watch},
-    task::JoinSet,
+    task::{JoinHandle, JoinSet},
 };
 use tracing::Instrument;
 use tracing_appender::non_blocking::ErrorCounter;
@@ -36,10 +36,18 @@ impl Application {
         dropped_logs: ErrorCounter,
     ) -> Result<Self> {
         let restored = settings::restore(&store).await?;
+        let remember_playqueue = restored.remember_playqueue;
+        let queue = if remember_playqueue {
+            store.load_playqueue().await?.into()
+        } else {
+            Arc::default()
+        };
         let trace = TraceContext::new(&"restore_settings");
         let (desired, settings_updates) = watch::channel(SettingsUpdate {
             volume: trace.wrap(restored.volume),
             device: trace.wrap(restored.device.clone()),
+            remember_playqueue: None,
+            playqueue: None,
         });
         let (settings_output, settings_state) = watch::channel(restored);
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -47,7 +55,10 @@ impl Application {
         let (library_commands, library_inbox) = mpsc::channel(INBOX_CAPACITY);
         let library_client = LibraryClient(library_commands);
         let (artwork_commands, artwork_inbox) = mpsc::channel(INBOX_CAPACITY);
-        let (player_output, player_state) = watch::channel(PlayerSnapshot::default());
+        let (player_output, player_state) = watch::channel(PlayerSnapshot {
+            queue,
+            ..Default::default()
+        });
         let (library_output, library_state) = watch::channel(LibrarySnapshot::default());
         let (artwork_output, artwork_state) = watch::channel(ArtworkSnapshot::default());
         let player = playback::PlaybackService::new(
@@ -57,6 +68,7 @@ impl Application {
             player_output,
             library_client.clone(),
             desired,
+            remember_playqueue,
         );
         let library = library::LibraryService::new(
             store.clone(),
@@ -102,6 +114,18 @@ impl Application {
             tasks,
             dropped_logs,
         })
+    }
+    pub fn spawn(self) -> (JoinHandle<Result<()>>, Receiver<()>) {
+        let (finished, completion) = channel();
+        let task = tokio::spawn(
+            async move {
+                let result = self.run().await;
+                let _ = finished.send(());
+                result
+            }
+            .in_current_span(),
+        );
+        (task, completion)
     }
     pub async fn run(mut self) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_secs(1));

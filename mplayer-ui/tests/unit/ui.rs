@@ -742,19 +742,28 @@ fn native_folder_action_remains_available_while_scanning() {
 }
 
 #[test]
-fn sidebar_contains_only_three_tabs_and_queue_is_available_from_player() {
+fn sidebar_shows_settings_above_version_and_queue_is_available_from_player() {
     let (sender, _receiver) = command_channel(64);
     let (_state, snapshots) = snapshot_channel(populated());
-    let mut app = PlayerApp::new(sender, snapshots);
+    let mut app = PlayerApp::new(sender, snapshots).with_version("v0.1.1");
     let context = egui::Context::default();
     frame(&mut app, &context, [1150.0, 760.0], Vec::new());
     let output = frame(&mut app, &context, [1150.0, 760.0], Vec::new());
-    let labels: Vec<_> = texts(&output)
+    let mut labels: Vec<_> = texts(&output)
         .into_iter()
-        .filter(|(_, rect)| rect.right() < 205.0 && rect.bottom() < 731.0)
-        .map(|(text, _)| text)
+        .filter(|(_, rect)| rect.right() < 205.0)
         .collect();
-    assert_eq!(labels, ["Media library", "Scan folders", "Playlists"]);
+    labels.sort_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()));
+    assert_eq!(
+        labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        [
+            "Media library",
+            "Scan folders",
+            "Playlists",
+            "Settings",
+            "v0.1.1"
+        ]
+    );
     assert!(
         !texts(&output)
             .iter()
@@ -763,6 +772,7 @@ fn sidebar_contains_only_three_tabs_and_queue_is_available_from_player() {
     for (label, view) in [
         ("Scan folders", View::ScanFolders),
         ("Playlists", View::Playlists),
+        ("Settings", View::Settings),
         ("Media library", View::Library),
     ] {
         click(&mut app, &context, label);

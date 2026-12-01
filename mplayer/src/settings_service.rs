@@ -18,6 +18,7 @@ pub(super) async fn restore(store: &Store) -> Result<SettingsSnapshot> {
     Ok(SettingsSnapshot {
         volume,
         device,
+        remember_playqueue: store.remembers_playqueue().await?,
         error: None,
     })
 }
@@ -30,12 +31,53 @@ pub(super) async fn run(
     let mut state = output.borrow().clone();
     let mut deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     let mut closing = false;
+    let mut saved_queue_preference = None;
+    let mut saved_queue_update = None;
     loop {
         let update = desired.borrow_and_update().clone();
         let volume_dirty = state.volume != update.volume.payload;
         let device_dirty = state.device != update.device.payload;
-        if device_dirty || (volume_dirty && (closing || tokio::time::Instant::now() >= deadline)) {
+        let queue_preference = update
+            .remember_playqueue
+            .as_ref()
+            .filter(|command| saved_queue_preference != Some(command.trace.id));
+        let queue_update = update
+            .playqueue
+            .as_ref()
+            .filter(|command| saved_queue_update != Some(command.trace.id));
+        let queue_trace = queue_preference
+            .map(|command| &command.trace)
+            .or_else(|| queue_update.map(|command| &command.trace));
+        if queue_trace.is_some()
+            || device_dirty
+            || (volume_dirty && (closing || tokio::time::Instant::now() >= deadline))
+        {
             let result: Result<()> = async {
+                if let Some(trace) = queue_trace {
+                    let track_ids = update
+                        .playqueue
+                        .as_ref()
+                        .map_or(&[][..], |command| command.payload.as_ref());
+                    async {
+                        match queue_preference {
+                            Some(command) => {
+                                store
+                                    .set_remember_playqueue(command.payload, track_ids)
+                                    .await
+                            }
+                            None => store.save_playqueue(track_ids).await,
+                        }
+                    }
+                    .instrument(trace.span.clone())
+                    .await
+                    .inspect_err(|error| trace.failed("settings", error))?;
+                    if let Some(command) = queue_preference {
+                        state.remember_playqueue = command.payload;
+                        saved_queue_preference = Some(command.trace.id);
+                    }
+                    saved_queue_update = update.playqueue.as_ref().map(|command| command.trace.id);
+                    trace.event("settings", "persisted_playqueue");
+                }
                 if device_dirty {
                     store
                         .set_setting(
@@ -74,7 +116,7 @@ pub(super) async fn run(
         }
         tokio::select! {
             changed = desired.changed() => { closing = changed.is_err(); }
-            _ = tokio::time::sleep_until(deadline), if state.volume != desired.borrow().volume.payload || state.device != desired.borrow().device.payload => {}
+            _ = tokio::time::sleep_until(deadline), if (queue_trace.is_some() && state.error.is_some()) || state.volume != desired.borrow().volume.payload || state.device != desired.borrow().device.payload => {}
         }
     }
 }

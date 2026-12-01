@@ -81,3 +81,10 @@ CREATE TABLE playlist_entries (
     position INTEGER NOT NULL CHECK(position >= 0)
 );
 CREATE INDEX playlist_order ON playlist_entries(playlist_id, position, id);
+
+CREATE TABLE current_playqueue (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position >= 0)
+);
+CREATE INDEX current_playqueue_order ON current_playqueue(position, id);

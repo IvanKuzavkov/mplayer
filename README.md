@@ -44,7 +44,8 @@ cargo run --release --locked -p mplayer -- "/path/to/music"
   removes its tracks from the library and playlists while keeping files on disk.
 
 Volume, output selection, library folders, and playlists are saved between runs.
-The play queue lasts for the current session.
+Enable **Remember play queue** in **Settings** to save queue changes as you make
+them and restore the queue on launch.
 
 ## Supported audio
 

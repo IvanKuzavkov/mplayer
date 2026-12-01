@@ -21,6 +21,8 @@ impl PlayerRig {
         let (desired, settings) = watch::channel(SettingsUpdate {
             volume: trace.wrap(1.0),
             device: trace.wrap(None),
+            remember_playqueue: None,
+            playqueue: None,
         });
         let (stop, shutdown) = watch::channel(false);
         let player = PlaybackService::new(
@@ -30,6 +32,7 @@ impl PlayerRig {
             output_state,
             client.clone(),
             desired,
+            false,
         );
         let task = TaskGuard(tokio::spawn(player.run(shutdown)));
         let rig = Self {
@@ -263,6 +266,66 @@ async fn shutdown_persists_preferences_already_accepted_into_the_inbox() {
         store.get_setting("output_device").await.unwrap().as_deref(),
         Some("DAC")
     );
+    store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_changes_are_saved_while_the_app_is_running() {
+    let directory = TempDirectory::new();
+    let database = directory.0.join("library.sqlite");
+    let path = directory.0.join("track.flac");
+    std::fs::write(&path, b"fixture").unwrap();
+    let store = Store::open(&database).await.unwrap();
+    let (audio, _audio_commands) = sync_channel(64);
+    let (_engine, playback) = watch::channel(PlaybackSnapshot::default());
+    let (writer, _guard) = tracing_appender::non_blocking(std::io::sink());
+    let app = Application::start(
+        store.clone(),
+        audio,
+        playback,
+        Arc::new(Probe),
+        writer.error_counter(),
+    )
+    .await
+    .unwrap();
+    let router = app.commands.clone();
+    let mut state = app.subscriptions.clone();
+    let (task, completion) = app.spawn();
+    let mut ui = mplayer_ui::PlayerApp::new(router.clone(), state.clone())
+        .with_shutdown_completion(completion);
+
+    router
+        .try_send(router.prepare(PlaybackCommand::SetRememberPlayqueue(true)))
+        .unwrap();
+    wait_for(&mut state.settings, |settings| settings.remember_playqueue).await;
+    router
+        .try_send(router.prepare(LibraryCommand::Import(vec![path])))
+        .unwrap();
+    wait_for(&mut state.library, |state| !state.library.tracks.is_empty()).await;
+    let track = state.library.borrow().library.tracks[0].clone();
+    for (command, count) in [
+        (PlaybackCommand::Enqueue(track.clone()), 1),
+        (PlaybackCommand::Enqueue(track.clone()), 2),
+        (PlaybackCommand::RemoveQueue(0), 1),
+        (PlaybackCommand::ClearQueue, 0),
+        (PlaybackCommand::Enqueue(track.clone()), 1),
+    ] {
+        router.try_send(router.prepare(command)).unwrap();
+        let expected = vec![track.clone(); count];
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while store.load_playqueue().await.unwrap() != expected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("queue change was not saved while running");
+    }
+
+    mplayer_ui::eframe::App::on_exit(&mut ui);
+    let reopened = Store::open(&database).await.unwrap();
+    assert_eq!(reopened.load_playqueue().await.unwrap(), vec![track]);
+    task.await.unwrap().unwrap();
+    reopened.close().await;
     store.close().await;
 }
 

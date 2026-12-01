@@ -270,6 +270,8 @@ impl Harness {
         let (desired, updates) = watch::channel(SettingsUpdate {
             volume: trace.wrap(1.0),
             device: trace.wrap(None),
+            remember_playqueue: None,
+            playqueue: None,
         });
         let settings_task = TaskGuard(tokio::spawn(settings::run(
             store.clone(),
@@ -284,6 +286,7 @@ impl Harness {
             player_output,
             client.clone(),
             desired,
+            false,
         );
         let library = LibraryService::new(
             store.clone(),

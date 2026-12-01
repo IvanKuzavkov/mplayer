@@ -3,20 +3,78 @@ use icon_buttons::{Icon, icon_buttons};
 
 impl PlayerApp {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
-        for (view, label) in [
-            (View::Library, "Media library"),
-            (View::ScanFolders, "Scan folders"),
-            (View::Playlists, "Playlists"),
-        ] {
-            if ui
-                .add_sized(
-                    [ui.available_width(), 36.0],
-                    egui::Button::selectable(self.view == view, label),
-                )
-                .clicked()
-            {
-                self.view = view;
-            }
+        let version_height = self.version.map_or(0.0, |_| {
+            ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y
+        });
+        let separator_height = ui.spacing().item_spacing.y;
+        egui::Panel::bottom("navigation_footer")
+            .exact_size(42.0 + version_height + separator_height)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                ui.separator();
+                self.navigation_button(ui, View::Settings, "Settings");
+                if let Some(version) = self.version {
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(version).small().weak());
+                    });
+                }
+            });
+
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.navigation_button(ui, View::Library, "Media library");
+                self.navigation_button(ui, View::ScanFolders, "Scan folders");
+                self.navigation_button(ui, View::Playlists, "Playlists");
+            });
+    }
+
+    fn navigation_button(&mut self, ui: &mut egui::Ui, view: View, label: &str) {
+        if ui
+            .add_sized(
+                [ui.available_width(), 36.0],
+                egui::Button::selectable(self.view == view, label),
+            )
+            .clicked()
+        {
+            self.view = view;
+        }
+    }
+
+    pub(super) fn settings(&mut self, ui: &mut egui::Ui) {
+        let settings = self.state.settings.borrow().clone();
+        let mut remember = settings.remember_playqueue;
+        let checkbox = ui.columns(2, |columns| {
+            let label = columns[0]
+                .horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Remember play queue")
+                                .color(ui.visuals().strong_text_color()),
+                        )
+                        .selectable(false)
+                        .show_tooltip_when_elided(false),
+                    )
+                })
+                .inner;
+            columns[1]
+                .horizontal(|ui| {
+                    ui.add_enabled(
+                        self.playback_available(),
+                        egui::Checkbox::without_text(&mut remember),
+                    )
+                    .labelled_by(label.id)
+                })
+                .inner
+        });
+        if checkbox.changed() {
+            self.submit(PlaybackCommand::SetRememberPlayqueue(remember));
+            ui.ctx().request_repaint();
+        }
+        if let Some(error) = settings.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
 

@@ -22,6 +22,7 @@ pub(super) struct PlaybackService {
     pub(super) state: PlayerSnapshot,
     library: LibraryClient,
     desired: watch::Sender<SettingsUpdate>,
+    remember_playqueue: bool,
     pub(super) completed: u64,
     pub(super) generation: u64,
     pub(super) next_queue_index: Option<usize>,
@@ -39,8 +40,10 @@ impl PlaybackService {
         output: watch::Sender<PlayerSnapshot>,
         library: LibraryClient,
         desired: watch::Sender<SettingsUpdate>,
+        remember_playqueue: bool,
     ) -> Self {
         let volume = desired.borrow().volume.payload;
+        let queue = Arc::clone(&output.borrow().queue);
         Self {
             audio,
             playback,
@@ -48,9 +51,11 @@ impl PlaybackService {
             output,
             library,
             desired,
+            remember_playqueue,
             pending_audio: VecDeque::new(),
             pending_playback_update: false,
             state: PlayerSnapshot {
+                queue,
                 playback: PlaybackSnapshot {
                     volume,
                     ..Default::default()
@@ -131,6 +136,9 @@ impl PlaybackService {
                 PlaybackCommand::SetDevice(device) => self
                     .desired
                     .send_modify(|settings| settings.device = command.trace.wrap(device)),
+                PlaybackCommand::SetRememberPlayqueue(enabled) => {
+                    self.set_remember_playqueue(enabled, command.trace);
+                }
                 _ => command.trace.event("playback", "cancelled"),
             }
         }
@@ -143,6 +151,28 @@ impl PlaybackService {
     }
     fn publish(&self) {
         publish_changed(&self.output, &self.state);
+    }
+    fn set_remember_playqueue(&mut self, enabled: bool, trace: TraceContext) {
+        self.remember_playqueue = enabled;
+        let queue = enabled.then(|| trace.wrap(self.queue_track_ids()));
+        self.desired.send_modify(|settings| {
+            settings.remember_playqueue = Some(trace.wrap(enabled));
+            settings.playqueue = queue;
+        });
+    }
+    fn set_queue(&mut self, queue: Arc<Vec<Track>>) {
+        if Arc::ptr_eq(&self.state.queue, &queue) {
+            return;
+        }
+        self.state.queue = queue;
+        if self.remember_playqueue {
+            let queue = self.trace.wrap(self.queue_track_ids());
+            self.desired
+                .send_modify(|settings| settings.playqueue = Some(queue));
+        }
+    }
+    fn queue_track_ids(&self) -> Arc<[i64]> {
+        self.state.queue.iter().map(|track| track.id).collect()
     }
     fn fail(&mut self, error: anyhow::Error) {
         self.trace.failed("playback", &error);
@@ -243,11 +273,11 @@ impl PlaybackService {
             }
         }
     }
-    fn enqueue(&mut self, tracks: Vec<Track>) -> Result<()> {
+    fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) -> Result<()> {
         let mut queue = Arc::clone(&self.state.queue);
         Arc::make_mut(&mut queue).extend(tracks);
         self.sync_next(&queue, self.state.queue_index)?;
-        self.state.queue = queue;
+        self.set_queue(queue);
         Ok(())
     }
     pub(super) fn send_audio(&mut self, command: AudioCommand) -> Result<()> {
@@ -301,10 +331,7 @@ impl PlaybackService {
                 self.state.status = "Starting playback…".into();
             }
             PlaybackCommand::Enqueue(track) => {
-                let mut queue = Arc::clone(&self.state.queue);
-                Arc::make_mut(&mut queue).push(track);
-                self.sync_next(&queue, self.state.queue_index)?;
-                self.state.queue = queue;
+                self.enqueue([track])?;
             }
             PlaybackCommand::RemoveQueue(index) => {
                 if index < self.state.queue.len() {
@@ -321,13 +348,13 @@ impl PlaybackService {
                     } else {
                         self.sync_next(&queue, current)?;
                     }
-                    self.state.queue = queue;
+                    self.set_queue(queue);
                     self.state.queue_index = current;
                 }
             }
             PlaybackCommand::ClearQueue => {
                 self.stop()?;
-                self.state.queue = Arc::default();
+                self.set_queue(Arc::default());
                 self.state.queue_index = None;
             }
             PlaybackCommand::PlayQueue(index) => self.play_index(index)?,
@@ -403,6 +430,9 @@ impl PlaybackService {
                     settings.device = self.trace.wrap(device);
                 });
             }
+            PlaybackCommand::SetRememberPlayqueue(enabled) => {
+                self.set_remember_playqueue(enabled, self.trace.clone());
+            }
             PlaybackCommand::PlayAlbum(_)
             | PlaybackCommand::EnqueueAlbum(_)
             | PlaybackCommand::PlayPlaylist(_) => {
@@ -433,7 +463,7 @@ impl PlaybackService {
         self.generation = generation;
         self.completed = 0;
         self.next_queue_index = next_index;
-        self.state.queue = queue;
+        self.set_queue(queue);
         self.state.queue_index = Some(index);
         Ok(())
     }
